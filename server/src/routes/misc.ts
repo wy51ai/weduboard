@@ -9,6 +9,7 @@ import { describeVisionCapability, effectiveSelfCheck, isAnyModelConfigured, res
 import { cancelJob, getJob } from '../jobs.js';
 import { subscribeModelActivity } from '../modelActivity.js';
 import { usageFor } from '../usage.js';
+import { attachFastifySse, type SseSetup } from './sse.js';
 
 function readPackageVersion(): string {
   const candidates: string[] = [];
@@ -51,6 +52,25 @@ export function isNewerVersion(latest: string, current: string): boolean {
 
 let cachedLatest: { checkedAt: number; version: string; releaseUrl: string } | null = null;
 const LATEST_CACHE_TTL_MS = 10 * 60 * 1000;
+
+export function prepareUsageLiveSse(
+  req: { headers: Record<string, string | string[] | undefined> },
+  onRegisterClose?: (close: () => void) => () => void,
+): SseSetup {
+  const identity = identify(req);
+  return (writer) => {
+    const unsubscribe = subscribeModelActivity(identity, (value) => {
+      writer.writeRaw(`data: ${JSON.stringify(value)}\n\n`);
+    });
+    const ping = setInterval(() => writer.writeRaw(': ping\n\n'), 15_000);
+    const untrack = onRegisterClose?.(() => writer.close());
+    writer.onClose(() => {
+      untrack?.();
+      clearInterval(ping);
+      unsubscribe();
+    });
+  };
+}
 
 export function registerMisc(app: FastifyInstance, version = VERSION) {
   // 健康检查：不触发任何模型调用
@@ -124,26 +144,13 @@ export function registerMisc(app: FastifyInstance, version = VERSION) {
     for (const close of streams) close();
   });
   app.get('/api/usage/live', async (req, reply) => {
-    const identity = identify(req);
-    reply.hijack();
-    const res = reply.raw;
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-store, no-transform',
-      'X-Accel-Buffering': 'no',
+    const setup = prepareUsageLiveSse(req, (close) => {
+      streams.add(close);
+      return () => {
+        streams.delete(close);
+      };
     });
-    const unsubscribe = subscribeModelActivity(identity, (value) => {
-      if (!res.destroyed) res.write(`data: ${JSON.stringify(value)}\n\n`);
-    });
-    const ping = setInterval(() => res.write(': ping\n\n'), 15000);
-    const close = () => {
-      if (!streams.delete(close)) return;
-      clearInterval(ping);
-      unsubscribe();
-      res.end();
-    };
-    streams.add(close);
-    res.once('close', close);
+    attachFastifySse(reply, setup, { 'Cache-Control': 'no-store, no-transform' });
   });
 
   app.get('/api/usage', async (req) => usageFor(identify(req)));

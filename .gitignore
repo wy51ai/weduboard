@@ -16,6 +16,10 @@ desktop-bun/artifacts/
 .env
 .env.*
 !.env.example
+.dev.vars
+.dev.vars.*
+.wrangler/
+cloudflare/worker-configuration.d.ts
 *.pem
 *.key
 weduboard.secret

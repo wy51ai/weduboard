@@ -1,3 +1,4 @@
+import type { AssetBlobStore } from './dbInterface.js';
 import { createHash } from 'node:crypto';
 import { ApiError } from '../errors.js';
 import { ID_RE, Repo, validBoard, validPaper } from './repo.js';
@@ -17,7 +18,15 @@ function checksum(payload: Payload) {
   return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
 
-export function exportData(repo: Repo) {
+function finalizeBackupJson(payload: Payload, limit: number): string {
+  const json = JSON.stringify({ payload, checksum: checksum(payload) });
+  if (Buffer.byteLength(json) > limit) {
+    throw new ApiError('BAD_REQUEST', `备份超过 ${Math.round(limit / 1_000_000)} MB，暂时无法导出。`, 413);
+  }
+  return json;
+}
+
+export function exportData(repo: Repo, maxBytes = backupLimit) {
   const payload = repo.tx(() => {
     const data = {} as Payload['tables'];
     for (const table of tables) {
@@ -29,9 +38,42 @@ export function exportData(repo: Repo) {
     }
     return { format: 'weduboard-v1', createdAt: Date.now(), tables: data } as const;
   });
-  const json = JSON.stringify({ payload, checksum: checksum(payload) });
-  if (Buffer.byteLength(json) > backupLimit) throw new ApiError('BAD_REQUEST', '备份超过 500 MB，暂时无法导出。', 413);
-  return json;
+  return finalizeBackupJson(payload, maxBytes);
+}
+
+/** 支持可选外部对象存储（如 Cloudflare R2）的异步导出。 */
+export async function exportDataAsync(repo: Repo, assetBlobStore?: AssetBlobStore, maxBytes = backupLimit) {
+  if (!assetBlobStore) return exportData(repo, maxBytes);
+  const rawAssets: Array<{ row: Record<string, unknown>; inline: Uint8Array }> = [];
+  const data = repo.tx(() => {
+    const out = {} as Payload['tables'];
+    for (const table of tables) {
+      if (table === 'assets') {
+        const rows = repo.db.prepare('SELECT * FROM assets').all();
+        for (const row of rows) {
+          const inline = row.data instanceof Uint8Array ? row.data : new Uint8Array(row.data as ArrayBuffer);
+          rawAssets.push({ row: { ...row }, inline });
+        }
+        out.assets = [];
+        continue;
+      }
+      out[table] = repo.db.prepare(`SELECT * FROM ${table}`).all().map((row) => {
+        if (table === 'board_history') delete row.id;
+        return row as Row;
+      });
+    }
+    return out;
+  });
+  for (const item of rawAssets) {
+    const id = String(item.row.id);
+    const bin = item.inline.byteLength > 0 ? item.inline : await assetBlobStore.get(id);
+    if (!bin) continue;
+    item.row.data = Buffer.from(bin).toString('base64');
+    item.row.bytes = bin.byteLength;
+    data.assets.push(item.row as Row);
+  }
+  const payload: Payload = { format: 'weduboard-v1', createdAt: Date.now(), tables: data };
+  return finalizeBackupJson(payload, maxBytes);
 }
 
 function invalid(): never {
@@ -55,7 +97,11 @@ function validateJson(table: Table, row: Row) {
   } catch { invalid(); }
 }
 
-export function importData(repo: Repo, input: unknown) {
+function importDataInternal(
+  repo: Repo,
+  input: unknown,
+  onAssetPut?: (a: { id: string; mime: string; width: number; height: number; createdAt: number; data: Uint8Array }) => 'created' | 'exists',
+) {
   const file = input as { payload: Payload; checksum: string };
   const payload = file?.payload;
   if (payload?.format !== 'weduboard-v1' || !payload.tables || checksum(payload) !== file.checksum) invalid();
@@ -87,7 +133,16 @@ export function importData(repo: Repo, input: unknown) {
         if (table === 'assets') {
           const data = Buffer.from(String(row.data), 'base64');
           if (data.length !== row.bytes || data.toString('base64') !== row.data) invalid();
-          if (repo.putAsset({ id: String(row.id), mime: String(row.mime), width: Number(row.width), height: Number(row.height), createdAt: Number(row.created_at), data }) === 'created') added.assets++;
+          const assetRec = {
+            id: String(row.id),
+            mime: String(row.mime),
+            width: Number(row.width),
+            height: Number(row.height),
+            createdAt: Number(row.created_at),
+            data,
+          };
+          const status = onAssetPut ? onAssetPut(assetRec) : repo.putAsset(assetRec);
+          if (status === 'created') added.assets++;
           continue;
         }
         if (row.board_id && !boards.has(String(row.board_id))) continue;
@@ -122,4 +177,33 @@ export function importData(repo: Repo, input: unknown) {
     for (const [key, row] of latest) repo.setMeta(key, row.id);
     return { added, skipped: tables.reduce((sum, table) => sum + payload.tables[table].length - added[table], 0) };
   });
+}
+
+export function importData(repo: Repo, input: unknown) {
+  return importDataInternal(repo, input);
+}
+
+/** 支持可选外部对象存储（如 Cloudflare R2）的异步导入。 */
+export async function importDataAsync(repo: Repo, input: unknown, assetBlobStore?: AssetBlobStore) {
+  if (!assetBlobStore) return importData(repo, input);
+  const pendingBlobs: Array<{ id: string; mime: string; data: Uint8Array }> = [];
+  const res = importDataInternal(repo, input, (asset) => {
+    const status = repo.putAsset({
+      id: asset.id,
+      mime: asset.mime,
+      width: asset.width,
+      height: asset.height,
+      createdAt: asset.createdAt,
+      data: new Uint8Array(0),
+      bytes: asset.data.byteLength,
+    });
+    if (status === 'created') {
+      pendingBlobs.push({ id: asset.id, mime: asset.mime, data: asset.data });
+    }
+    return status;
+  });
+  for (const b of pendingBlobs) {
+    await assetBlobStore.put(b.id, b.data, b.mime);
+  }
+  return res;
 }

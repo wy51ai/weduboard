@@ -224,7 +224,7 @@ async function callChatImageEndpoint(ep: ResolvedEndpoint, prompt: string, signa
     signal,
   });
   if (!res.ok) return null;
-  const json = await res.json().catch(() => null);
+  const json = (await res.json().catch(() => null)) as { usage?: Parameters<typeof trackTokenUsage>[1] } | null;
   trackTokenUsage(ep, json?.usage);
   return extractImageFromChatResponse(json, signal);
 }

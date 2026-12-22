@@ -16,7 +16,11 @@
     "build:bun": "npm run build -w web && cd desktop-bun && npx --yes electrobun@2.0.8 build --env=dev",
     "dist:bun": "npm run build -w web && cd desktop-bun && npx --yes electrobun@2.0.8 build --env=stable",
     "typecheck": "npm run typecheck -w server && npm run typecheck -w web",
+    "typecheck:cf": "wrangler types cloudflare/worker-configuration.d.ts && tsc --noEmit -p cloudflare/tsconfig.json",
     "build": "npm run build -w server && npm run build -w web",
+    "build:cf": "npm run build -w web",
+    "dev:cf": "npm run build -w web && wrangler dev",
+    "deploy:cf": "npm run build -w web && wrangler deploy",
     "start": "npm run start -w server",
     "smoke": "node scripts/smoke.mjs",
     "check:startup": "tsx scripts/check-startup.mts",
@@ -33,9 +37,13 @@
     "check:llm": "tsx scripts/check-llm.mts",
     "check:tabs": "tsx scripts/check-tabs.mts",
     "check:harness": "tsx scripts/check-harness.mts",
-    "check:kg": "tsx scripts/check-knowledge-graph.mts"
+    "check:kg": "tsx scripts/check-knowledge-graph.mts",
+    "check:cf": "tsx scripts/check-cloudflare.mts"
   },
   "engines": {
     "node": ">=22.13"
+  },
+  "devDependencies": {
+    "wrangler": "^4.176.2"
   }
 }

@@ -1,9 +1,9 @@
-// Fastify 应用装配（不监听端口）：index.ts 用它启动服务；check:sqlite 用它在进程内（inject）验证数据接口。
+// Fastify 应用装配（不监听端口）：index.ts 用它启动服务；check:sqlite 用它在进程内（inject）验证数据接口；Cloudflare Durable Object 通过 buildAppContext 复用全部路由。
 import Fastify, { type FastifyInstance } from 'fastify';
-import fastifyStatic from '@fastify/static';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import type { BankFolderImportManager } from './bankImport/runner.js';
 import { SERVER_ROOT, config } from './config.js';
 import { ApiError } from './errors.js';
 import { registerRecognize } from './routes/recognize.js';
@@ -19,20 +19,33 @@ import { registerHarness } from './routes/harness.js';
 import { setActiveHarnessStore } from './harness/modelRouter.js';
 import { HarnessStore } from './harness/store.js';
 import { installKnowledgeGraphAutoWeave } from './knowledgeGraph.js';
+import type { AssetBlobStore } from './storage/dbInterface.js';
 import type { Repo } from './storage/repo.js';
 
-export async function buildApp(
-  repo: Repo,
-  opts: {
-    logger?: boolean;
-    serveWeb?: boolean;
-    webDist?: string;
-    desktopToken?: string;
-    appVersion?: string;
-    kgAutoWeaveDebounceMs?: number;
-    onRegisterRoutes?: (app: FastifyInstance, repo: Repo) => void;
-  } = {},
-) {
+export interface BuildAppOptions {
+  logger?: boolean;
+  serveWeb?: boolean;
+  webDist?: string;
+  desktopToken?: string;
+  appVersion?: string;
+  kgAutoWeaveDebounceMs?: number;
+  cloudMode?: boolean;
+  assetBlobStore?: AssetBlobStore;
+  allowRemoteSettings?: boolean;
+  allowRemoteBackup?: boolean;
+  backupMaxBytes?: number;
+  onRegisterRoutes?: (app: FastifyInstance, repo: Repo) => void;
+}
+
+export interface BuiltAppContext {
+  app: FastifyInstance;
+  repo: Repo;
+  harnessStore: HarnessStore;
+  bankImportManager: BankFolderImportManager | null;
+}
+
+export async function buildAppContext(repo: Repo, opts: BuildAppOptions = {}): Promise<BuiltAppContext> {
+  const cloudMode = Boolean(opts.cloudMode ?? config.cloudMode);
   const app = Fastify({
     bodyLimit: Math.ceil(config.maxImageBytes * 1.4) + 256 * 1024,
     logger: opts.logger === false ? false : {
@@ -71,7 +84,6 @@ export async function buildApp(
     return reply.status(500).send(new ApiError('INTERNAL', '服务内部错误。', 500).toBody());
   });
 
-
   const desktopToken = opts.desktopToken ?? config.desktopToken;
   if (desktopToken) {
     const expectedHash = createHash('sha256').update(desktopToken).digest();
@@ -96,7 +108,11 @@ export async function buildApp(
     setActiveHarnessStore(harnessStore);
   }
 
-  registerData(app, repo);
+  registerData(app, repo, {
+    assetBlobStore: opts.assetBlobStore,
+    allowRemoteBackup: opts.allowRemoteBackup,
+    backupMaxBytes: opts.backupMaxBytes,
+  });
   registerMisc(app, opts.appVersion);
   registerRecognize(app);
   registerGenerate(app, repo);
@@ -114,27 +130,42 @@ export async function buildApp(
   const hasImportTables = Boolean(
     repo.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bank_import_jobs'").get(),
   );
+  let bankImportManager: BankFolderImportManager | null = null;
   if (hasImportTables) {
-    registerBankFolderImport(app, repo, { hasDesktopToken: Boolean(desktopToken) });
+    bankImportManager = registerBankFolderImport(app, repo, {
+      hasDesktopToken: Boolean(desktopToken),
+      cloudMode,
+    });
   }
   if (hasHarnessTables) {
-    registerSettings(app, harnessStore, { hasDesktopToken: Boolean(desktopToken) });
+    registerSettings(app, harnessStore, {
+      hasDesktopToken: Boolean(desktopToken),
+      allowRemoteSettings: opts.allowRemoteSettings,
+    });
     registerHarness(app, repo, harnessStore);
   }
   opts.onRegisterRoutes?.(app, repo);
 
-  // 生产模式：若已构建前端，则一并托管（单端口即可使用）
-  const webDist = opts.webDist || config.webDist || resolve(SERVER_ROOT, '..', 'web', 'dist');
-  if (opts.serveWeb !== false && existsSync(resolve(webDist, 'index.html'))) {
-    await app.register(fastifyStatic, { root: webDist, wildcard: false });
-    app.setNotFoundHandler((req, reply) => {
-      if (req.method === 'GET' && !req.url.startsWith('/api/')) return reply.sendFile('index.html');
-      return reply.status(404).send(new ApiError('BAD_REQUEST', '接口不存在。', 404).toBody());
-    });
+  // 生产模式：若已构建前端，则一并托管（单端口即可使用）；云端/Workers 静态资源由边缘直接托管
+  if (opts.serveWeb !== false) {
+    const webDist = opts.webDist || config.webDist || resolve(SERVER_ROOT, '..', 'web', 'dist');
+    if (existsSync(resolve(webDist, 'index.html'))) {
+      const { default: fastifyStatic } = await import('@fastify/static');
+      await app.register(fastifyStatic, { root: webDist, wildcard: false });
+      app.setNotFoundHandler((req, reply) => {
+        if (req.method === 'GET' && !req.url.startsWith('/api/')) return reply.sendFile('index.html');
+        return reply.status(404).send(new ApiError('BAD_REQUEST', '接口不存在。', 404).toBody());
+      });
+    } else {
+      app.setNotFoundHandler((_req, reply) => reply.status(404).send(new ApiError('BAD_REQUEST', '接口不存在。', 404).toBody()));
+    }
   } else {
     app.setNotFoundHandler((_req, reply) => reply.status(404).send(new ApiError('BAD_REQUEST', '接口不存在。', 404).toBody()));
   }
 
+  return { app, repo, harnessStore, bankImportManager };
+}
 
-  return app;
+export async function buildApp(repo: Repo, opts: BuildAppOptions = {}) {
+  return (await buildAppContext(repo, opts)).app;
 }

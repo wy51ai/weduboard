@@ -14,8 +14,12 @@ function same(a: string, b: string) {
   return timingSafeEqual(ha, hb);
 }
 
+export interface HeaderBearingRequest {
+  headers: Record<string, string | string[] | undefined>;
+}
+
 /** 返回用于计量的身份标识（体验码哈希前缀，不保存明文）。 */
-export function identify(req: FastifyRequest): string {
+export function identify(req: HeaderBearingRequest): string {
   if (!authRequired()) return 'local-dev';
   const raw = req.headers['x-access-code'];
   const code = (Array.isArray(raw) ? raw[0] : raw ?? '').trim();

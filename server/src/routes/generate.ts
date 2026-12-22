@@ -12,6 +12,7 @@ import { hitRate } from '../usage.js';
 import { resolveTypePlan } from '../shared/typeMix.js';
 import type { BankQuestionRecord, Repo } from '../storage/repo.js';
 import { checkImageSize, ensureModelConfigured, parseBody } from './common.js';
+import { attachFastifySse, type SseSetup } from './sse.js';
 
 const TERMINAL = new Set(['done', 'error']);
 
@@ -168,60 +169,51 @@ async function runGenerate(job: Job, body: GenerateRequest, repo?: Repo) {
   }
 }
 
-export function registerGenerate(app: FastifyInstance, repo?: Repo) {
-  app.post('/api/generate', async (req, reply) => {
-    ensureModelConfigured('reasoning');
-    const identity = identify(req);
-    const body = parseBody(generateRequestSchema, req.body);
-    checkImageSize(body.image);
+export function prepareGenerateSse(
+  req: { headers: Record<string, string | string[] | undefined> },
+  rawBody: unknown,
+  repo?: Repo,
+): SseSetup {
+  ensureModelConfigured('reasoning');
+  const identity = identify(req);
+  const body = parseBody(generateRequestSchema, rawBody);
+  checkImageSize(body.image);
 
-    let job = findByKey(identity, 'generate', body.idempotencyKey);
-    if (job && (job.status === 'cancelled' || job.status === 'failed'))
-      throw new ApiError('JOB_CANCELLED', '该出题请求已结束，请重新点击生成。', 409);
-    if (!job) {
-      hitRate(identity);
-      job = createJob(identity, 'generate', body.idempotencyKey);
-      emit(job, 'job', { jobId: job.id });
-      void runGenerate(job, body, repo);
-    }
-    const j = job;
+  let job = findByKey(identity, 'generate', body.idempotencyKey);
+  if (job && (job.status === 'cancelled' || job.status === 'failed'))
+    throw new ApiError('JOB_CANCELLED', '该出题请求已结束，请重新点击生成。', 409);
+  if (!job) {
+    hitRate(identity);
+    job = createJob(identity, 'generate', body.idempotencyKey);
+    emit(job, 'job', { jobId: job.id });
+    void runGenerate(job, body, repo);
+  }
+  const j = job;
 
-    // SSE：重放已有事件，再订阅后续事件
-    reply.hijack();
-    const res = reply.raw;
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-      'X-Accel-Buffering': 'no',
-      'X-Content-Type-Options': 'nosniff',
-    });
+  // SSE：重放已有事件，再订阅后续事件
+  return (writer) => {
     const write = (e: JobEvent) => {
-      res.write(`event: ${e.event}\ndata: ${JSON.stringify(e.data)}\n\n`);
-      if (TERMINAL.has(e.event)) close();
+      writer.writeRaw(`event: ${e.event}\ndata: ${JSON.stringify(e.data)}\n\n`);
+      if (TERMINAL.has(e.event)) writer.close();
     };
-    const ping = setInterval(() => res.write(': ping\n\n'), 15_000);
-    let closed = false;
-    function close() {
-      if (closed) return;
-      closed = true;
+    const ping = setInterval(() => writer.writeRaw(': ping\n\n'), 15_000);
+    writer.onClose(() => {
       clearInterval(ping);
       j.listeners.delete(write);
-      res.end();
-    }
-    res.on('close', () => {
-      if (!closed) {
-        closed = true;
-        clearInterval(ping);
-        j.listeners.delete(write);
-        // 无人再收听时立即停止计费侧调用
-        if (j.listeners.size === 0) cancelJob(j);
-      }
+      // 无人再收听时立即停止计费侧调用
+      if (j.listeners.size === 0 && j.status === 'running') cancelJob(j);
     });
     for (const e of j.events) {
       write(e);
-      if (closed) return;
+      if (writer.isClosed) return;
     }
     j.listeners.add(write);
+  };
+}
+
+export function registerGenerate(app: FastifyInstance, repo?: Repo) {
+  app.post('/api/generate', async (req, reply) => {
+    const setup = prepareGenerateSse(req, req.body, repo);
+    attachFastifySse(reply, setup);
   });
 }

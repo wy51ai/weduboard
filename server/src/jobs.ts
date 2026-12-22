@@ -23,11 +23,15 @@ export interface Job {
 }
 
 const TTL = 30 * 60_000;
+const SWEEP_INTERVAL = 60_000;
 const byId = new Map<string, Job>();
 const byKey = new Map<string, Job>();
+let lastSweepAt = 0;
 
-function sweep() {
+function maybeSweep() {
   const now = Date.now();
+  if (now - lastSweepAt < SWEEP_INTERVAL) return;
+  lastSweepAt = now;
   for (const [id, j] of byId) {
     if (j.status !== 'running' && now - j.createdAt > TTL) {
       byId.delete(id);
@@ -35,13 +39,14 @@ function sweep() {
     }
   }
 }
-setInterval(sweep, 60_000).unref();
 
 export function findByKey(identity: string, kind: Job['kind'], key: string) {
+  maybeSweep();
   return byKey.get(`${identity}:${kind}:${key}`);
 }
 
 export function createJob(identity: string, kind: Job['kind'], key: string, id?: string): Job {
+  maybeSweep();
   const job: Job = {
     id: id ?? `job_${randomBytes(8).toString('hex')}`,
     kind,
@@ -59,6 +64,7 @@ export function createJob(identity: string, kind: Job['kind'], key: string, id?:
 }
 
 export function getJob(id: string) {
+  maybeSweep();
   return byId.get(id);
 }
 

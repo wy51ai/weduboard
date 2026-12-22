@@ -27,9 +27,9 @@ function isLoopback(ip: string): boolean {
   return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1' || ip === 'localhost';
 }
 
-function assertSettingsAuthorized(req: FastifyRequest, hasDesktopToken: boolean) {
+function assertSettingsAuthorized(req: FastifyRequest, hasDesktopToken: boolean, allowRemoteSettings: boolean) {
   const identity = identify(req);
-  if (!hasDesktopToken && !authRequired() && !isLoopback(req.ip)) {
+  if (!hasDesktopToken && !allowRemoteSettings && !authRequired() && !isLoopback(req.ip)) {
     throw new ApiError('FORBIDDEN', '局域网访问下修改模型配置需先在服务端启用体验码鉴权，或在本机操作。', 403);
   }
   return identity;
@@ -106,11 +106,17 @@ const activateContextSchema = z.object({
   id: z.string().max(80).nullable(),
 });
 
-export function registerSettings(app: FastifyInstance, store: HarnessStore, opts: { hasDesktopToken?: boolean } = {}) {
+export function registerSettings(
+  app: FastifyInstance,
+  store: HarnessStore,
+  opts: { hasDesktopToken?: boolean; allowRemoteSettings?: boolean } = {},
+) {
   const hasDesktopToken = Boolean(opts.hasDesktopToken);
+  const allowRemote = Boolean(opts.allowRemoteSettings ?? config.allowRemoteSettings);
+  const checkAuth = (req: FastifyRequest) => assertSettingsAuthorized(req, hasDesktopToken, allowRemote);
 
   app.get('/api/settings/models/usage', async (req) => {
-    assertSettingsAuthorized(req, hasDesktopToken);
+    checkAuth(req);
     const { days } = parseBody(z.object({ days: z.enum(['1', '7', '30', '0']).default('7') }), req.query);
     const rows = store.tokenUsage(Number(days)).map(({ baseUrl, priceJson, ...row }) => {
       const base = row.providerId === 'env' ? config.ai.baseUrl : baseUrl;
@@ -127,7 +133,7 @@ export function registerSettings(app: FastifyInstance, store: HarnessStore, opts
   });
 
   app.put('/api/settings/models/usage/price', async (req) => {
-    assertSettingsAuthorized(req, hasDesktopToken);
+    checkAuth(req);
     const rate = z.number().min(0).max(1_000_000);
     const body = parseBody(z.object({
       providerId: z.string().min(1).max(80),
@@ -139,7 +145,7 @@ export function registerSettings(app: FastifyInstance, store: HarnessStore, opts
   });
 
   app.get('/api/settings/models', async (req) => {
-    assertSettingsAuthorized(req, hasDesktopToken);
+    checkAuth(req);
     const providers = store.listProviders();
     const routing = store.getRouting();
     const envConfigured = missingModelEnv().length === 0;
@@ -166,7 +172,7 @@ export function registerSettings(app: FastifyInstance, store: HarnessStore, opts
   });
 
   app.put('/api/settings/models/providers', async (req) => {
-    assertSettingsAuthorized(req, hasDesktopToken);
+    checkAuth(req);
     const body = parseBody(providerUpsertSchema, req.body);
     const saved = store.upsertProvider(body);
     resetLlmCompat();
@@ -174,14 +180,14 @@ export function registerSettings(app: FastifyInstance, store: HarnessStore, opts
   });
 
   app.delete<{ Params: { id: string } }>('/api/settings/models/providers/:id', async (req) => {
-    assertSettingsAuthorized(req, hasDesktopToken);
+    checkAuth(req);
     const deleted = store.deleteProvider(req.params.id);
     resetLlmCompat();
     return { ok: deleted, routing: store.getRouting() };
   });
 
   app.put('/api/settings/models/routing', async (req) => {
-    assertSettingsAuthorized(req, hasDesktopToken);
+    checkAuth(req);
     const body = parseBody(routingSchema, req.body);
     const routing = store.setRouting(body);
     resetLlmCompat();
@@ -189,7 +195,7 @@ export function registerSettings(app: FastifyInstance, store: HarnessStore, opts
   });
 
   app.post('/api/settings/models/test', async (req) => {
-    const identity = assertSettingsAuthorized(req, hasDesktopToken);
+    const identity = checkAuth(req);
     const body = parseBody(probeSchema, req.body);
     let provider = { providerId: 'probe', providerName: '未保存服务 · 连通性测试' };
     let baseUrl = body.baseUrl?.trim() ?? '';
@@ -214,7 +220,7 @@ export function registerSettings(app: FastifyInstance, store: HarnessStore, opts
   });
 
   app.post('/api/settings/models/scan', async (req) => {
-    assertSettingsAuthorized(req, hasDesktopToken);
+    checkAuth(req);
     const body = parseBody(scanSchema, req.body);
     let apiKey = body.apiKey?.trim() ?? '';
     let allowEmptyKey = body.allowEmptyKey ?? false;
@@ -243,21 +249,21 @@ export function registerSettings(app: FastifyInstance, store: HarnessStore, opts
   });
 
   app.put('/api/settings/contexts', async (req) => {
-    assertSettingsAuthorized(req, hasDesktopToken);
+    checkAuth(req);
     const body = parseBody(contextUpsertSchema, req.body);
     const saved = store.upsertTeachingContext(body);
     return { context: saved, items: store.listTeachingContexts(body.subject) };
   });
 
   app.post('/api/settings/contexts/activate', async (req) => {
-    assertSettingsAuthorized(req, hasDesktopToken);
+    checkAuth(req);
     const body = parseBody(activateContextSchema, req.body);
     const active = store.activateTeachingContext(body.subject, body.id);
     return { active, items: store.listTeachingContexts(body.subject) };
   });
 
   app.delete<{ Params: { id: string } }>('/api/settings/contexts/:id', async (req) => {
-    assertSettingsAuthorized(req, hasDesktopToken);
+    checkAuth(req);
     const ok = store.deleteTeachingContext(req.params.id);
     return { ok };
   });

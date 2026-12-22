@@ -11,6 +11,7 @@ import { cancelJob, createJob, emit, findByKey, finish, type JobEvent } from '..
 import type { Repo } from '../storage/repo.js';
 import { hitRate } from '../usage.js';
 import { ensureModelConfigured, parseBody } from './common.js';
+import { attachFastifySse, type SseSetup } from './sse.js';
 
 const TERMINAL = new Set(['done', 'error']);
 
@@ -33,6 +34,114 @@ const customSkillSchema = z.object({
   promptRules: z.string().min(2).max(600),
   requireFigure: z.boolean().optional().default(false),
 });
+
+export function prepareOrchestrateSse(
+  req: { headers: Record<string, string | string[] | undefined> },
+  rawBody: unknown,
+  repo: Repo,
+  store: HarnessStore,
+): SseSetup {
+  ensureModelConfigured('reasoning');
+  const identity = identify(req);
+  const body = parseBody(orchestrateReqSchema, rawBody);
+
+  let job = findByKey(identity, 'orchestrate', body.idempotencyKey);
+  if (!job) {
+    hitRate(identity);
+    job = createJob(identity, 'orchestrate', body.idempotencyKey);
+    const runRec = store.createRun({
+      id: job.id,
+      kind: body.skillId ? 'skill' : 'orchestrate',
+      skillId: body.skillId,
+      goal: body.goal,
+    });
+
+    const jRef = job;
+    const timer = setTimeout(() => cancelJob(jRef), aiRouteTimeoutMs());
+
+    void (async () => {
+      try {
+        const proposal = await runOrchestratorTask({
+          llmCtx: { identity, signal: jRef.controller.signal },
+          req: body,
+          repo,
+          store,
+          onStep: (stage, message) => {
+            const step = { at: Date.now(), stage, message };
+            store.appendRunStep(runRec.id, step);
+            emit(jRef, 'step', step);
+          },
+        });
+
+        // 转换前端友好的 HarnessProposal 结构
+        const wireProposal =
+          proposal.kind === 'paper_blueprint'
+            ? {
+                kind: 'paper_blueprint' as const,
+                summary: proposal.summary,
+                paperDraft: {
+                  title: proposal.paperMeta?.title ?? '随堂小测',
+                  subtitle: proposal.paperMeta?.subtitle ?? '',
+                  durationMinutes: proposal.paperMeta?.durationMinutes ?? 45,
+                  items: proposal.items.map((it) => ({
+                    question: it.question,
+                    autoFigure: it.autoFigure,
+                    score: it.score ?? 10,
+                    sourceLabel: it.sourceLabel ?? 'Harness',
+                  })),
+                },
+                stats: proposal.stats,
+              }
+            : {
+                kind: proposal.kind,
+                summary: proposal.summary,
+                questions: proposal.items.map((it) => ({
+                  ...it.question,
+                  ...(it.autoFigure ? { _autoFigure: it.autoFigure } : {}),
+                })),
+                stats: proposal.stats,
+              };
+
+        store.finishRun(runRec.id, 'done', { proposal: wireProposal, stats: proposal.stats });
+        emit(jRef, 'proposal', wireProposal);
+        emit(jRef, 'done', { jobId: jRef.id });
+        finish(jRef, 'done');
+      } catch (e) {
+        const err =
+          jRef.status === 'cancelled' || (e instanceof ApiError && e.code === 'JOB_CANCELLED')
+            ? new ApiError('JOB_CANCELLED', '已取消教研编排任务。', 499)
+            : e instanceof ApiError
+              ? e
+              : new ApiError('INTERNAL', e instanceof Error ? e.message : '任务执行失败。', 500);
+        const status = err.code === 'JOB_CANCELLED' ? 'cancelled' : 'failed';
+        store.finishRun(runRec.id, status, { stats: { error: err.message } });
+        emit(jRef, 'error', err.toBody().error);
+        finish(jRef, status);
+      } finally {
+        clearTimeout(timer);
+      }
+    })();
+  }
+
+  const activeJob = job;
+  return (writer) => {
+    const write = (e: JobEvent) => {
+      writer.writeRaw(`event: ${e.event}\ndata: ${JSON.stringify(e.data)}\n\n`);
+      if (TERMINAL.has(e.event)) writer.close();
+    };
+    const ping = setInterval(() => writer.writeRaw(': ping\n\n'), 15_000);
+    writer.onClose(() => {
+      clearInterval(ping);
+      activeJob.listeners.delete(write);
+      if (activeJob.listeners.size === 0 && activeJob.status === 'running') cancelJob(activeJob);
+    });
+    for (const e of activeJob.events) {
+      write(e);
+      if (writer.isClosed) return;
+    }
+    activeJob.listeners.add(write);
+  };
+}
 
 export function registerHarness(app: FastifyInstance, repo: Repo, store: HarnessStore) {
   app.get<{ Querystring: { subject?: string } }>('/api/harness/catalog', async (req) => {
@@ -67,124 +176,7 @@ export function registerHarness(app: FastifyInstance, repo: Repo, store: Harness
   });
 
   app.post('/api/harness/orchestrate', async (req, reply) => {
-    ensureModelConfigured('reasoning');
-    const identity = identify(req);
-    const body = parseBody(orchestrateReqSchema, req.body);
-
-    let job = findByKey(identity, 'orchestrate', body.idempotencyKey);
-    if (!job) {
-      hitRate(identity);
-      job = createJob(identity, 'orchestrate', body.idempotencyKey);
-      const runRec = store.createRun({
-        id: job.id,
-        kind: body.skillId ? 'skill' : 'orchestrate',
-        skillId: body.skillId,
-        goal: body.goal,
-      });
-
-      const jRef = job;
-      const timer = setTimeout(() => cancelJob(jRef), aiRouteTimeoutMs());
-
-      void (async () => {
-        try {
-          const proposal = await runOrchestratorTask({
-            llmCtx: { identity, signal: jRef.controller.signal },
-            req: body,
-            repo,
-            store,
-            onStep: (stage, message) => {
-              const step = { at: Date.now(), stage, message };
-              store.appendRunStep(runRec.id, step);
-              emit(jRef, 'step', step);
-            },
-          });
-
-          // 转换前端友好的 HarnessProposal 结构
-          const wireProposal =
-            proposal.kind === 'paper_blueprint'
-              ? {
-                  kind: 'paper_blueprint' as const,
-                  summary: proposal.summary,
-                  paperDraft: {
-                    title: proposal.paperMeta?.title ?? '随堂小测',
-                    subtitle: proposal.paperMeta?.subtitle ?? '',
-                    durationMinutes: proposal.paperMeta?.durationMinutes ?? 45,
-                    items: proposal.items.map((it) => ({
-                      question: it.question,
-                      autoFigure: it.autoFigure,
-                      score: it.score ?? 10,
-                      sourceLabel: it.sourceLabel ?? 'Harness',
-                    })),
-                  },
-                  stats: proposal.stats,
-                }
-              : {
-                  kind: proposal.kind,
-                  summary: proposal.summary,
-                  questions: proposal.items.map((it) => ({
-                    ...it.question,
-                    ...(it.autoFigure ? { _autoFigure: it.autoFigure } : {}),
-                  })),
-                  stats: proposal.stats,
-                };
-
-          store.finishRun(runRec.id, 'done', { proposal: wireProposal, stats: proposal.stats });
-          emit(jRef, 'proposal', wireProposal);
-          emit(jRef, 'done', { jobId: jRef.id });
-          finish(jRef, 'done');
-        } catch (e) {
-          const err =
-            jRef.status === 'cancelled' || (e instanceof ApiError && e.code === 'JOB_CANCELLED')
-              ? new ApiError('JOB_CANCELLED', '已取消教研编排任务。', 499)
-              : e instanceof ApiError
-                ? e
-                : new ApiError('INTERNAL', e instanceof Error ? e.message : '任务执行失败。', 500);
-          const status = err.code === 'JOB_CANCELLED' ? 'cancelled' : 'failed';
-          store.finishRun(runRec.id, status, { stats: { error: err.message } });
-          emit(jRef, 'error', err.toBody().error);
-          finish(jRef, status);
-        } finally {
-          clearTimeout(timer);
-        }
-      })();
-    }
-
-    const activeJob = job;
-    reply.hijack();
-    const res = reply.raw;
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-      'X-Accel-Buffering': 'no',
-      'X-Content-Type-Options': 'nosniff',
-    });
-
-    const write = (e: JobEvent) => {
-      res.write(`event: ${e.event}\ndata: ${JSON.stringify(e.data)}\n\n`);
-      if (TERMINAL.has(e.event)) close();
-    };
-    const ping = setInterval(() => res.write(': ping\n\n'), 15_000);
-    let closed = false;
-    function close() {
-      if (closed) return;
-      closed = true;
-      clearInterval(ping);
-      activeJob.listeners.delete(write);
-      res.end();
-    }
-    res.on('close', () => {
-      if (!closed) {
-        closed = true;
-        clearInterval(ping);
-        activeJob.listeners.delete(write);
-        if (activeJob.listeners.size === 0) cancelJob(activeJob);
-      }
-    });
-    for (const e of activeJob.events) {
-      write(e);
-      if (closed) return;
-    }
-    activeJob.listeners.add(write);
+    const setup = prepareOrchestrateSse(req, req.body, repo, store);
+    attachFastifySse(reply, setup);
   });
 }

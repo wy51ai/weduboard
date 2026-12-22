@@ -21,8 +21,8 @@ import {
 } from '../shared/knowledgeGraph.js';
 import { resolveTypePlan, type MixType } from '../shared/typeMix.js';
 import { randomBytes } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
-import { SCHEMA_VERSION, computeBankContentHash, knowledgeRows, schemaVersion } from './sqlite.js';
+import type { SqliteDatabase } from './dbInterface.js';
+import { SCHEMA_VERSION, computeBankContentHash, knowledgeRows, schemaVersion } from './migrations.js';
 
 export interface BoardSummary {
   id: string;
@@ -211,6 +211,8 @@ export interface AssetInput {
   width: number;
   height: number;
   data: Uint8Array;
+  /** 可选字节数覆写（当二进制内容外置于 R2 等对象存储、SQLite 仅存元信息时使用） */
+  bytes?: number;
   createdAt?: number;
 }
 
@@ -269,7 +271,7 @@ export class Repo {
   private pendingKnowledgeAdded = new Map<string, Set<string>>();
 
   constructor(
-    readonly db: DatabaseSync,
+    readonly db: SqliteDatabase,
     opts: { historyMinGapMs?: number; historyKeep?: number; now?: () => number; dbPath?: string } = {},
   ) {
     this.historyMinGapMs = opts.historyMinGapMs ?? 5 * 60_000;
@@ -311,8 +313,38 @@ export class Repo {
     }
   }
 
-  /** 事务：最外层 BEGIN IMMEDIATE，嵌套用 SAVEPOINT。fn 抛错则整体回滚。 */
+  /** 事务：本地 SQLite 用 BEGIN IMMEDIATE / SAVEPOINT；Cloudflare DO 用 ctx.storage.transactionSync。fn 抛错则整体回滚。 */
   tx<T>(fn: () => T): T {
+    if (this.db.transactionSync) {
+      if (this.depth > 0) {
+        this.depth++;
+        try {
+          return fn();
+        } finally {
+          this.depth--;
+        }
+      }
+      try {
+        const r = this.db.transactionSync(() => {
+          this.depth++;
+          try {
+            return fn();
+          } finally {
+            this.depth--;
+          }
+        });
+        if (this.pendingKnowledgeAdded.size > 0) {
+          const batch: [string, string[]][] = [...this.pendingKnowledgeAdded.entries()].map(([s, ids]) => [s, [...ids]]);
+          this.pendingKnowledgeAdded.clear();
+          for (const [subj, ids] of batch) this.emitKnowledgeAdded(subj, ids);
+        }
+        return r;
+      } catch (e) {
+        this.pendingKnowledgeAdded.clear();
+        throw e;
+      }
+    }
+
     const sp = `sp${this.depth}`;
     this.db.exec(this.depth === 0 ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${sp}`);
     this.depth++;
@@ -1551,7 +1583,7 @@ export class Repo {
     if (!/^image\/(png|jpeg|webp|gif)$/.test(a.mime)) throw new RepoError('INVALID', '只接受位图资源');
     const r = this.db
       .prepare('INSERT INTO assets (id, mime, width, height, bytes, data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING')
-      .run(a.id, a.mime, Math.max(0, Math.round(a.width) || 0), Math.max(0, Math.round(a.height) || 0), a.data.byteLength, a.data, a.createdAt ?? this.now());
+      .run(a.id, a.mime, Math.max(0, Math.round(a.width) || 0), Math.max(0, Math.round(a.height) || 0), a.bytes ?? a.data.byteLength, a.data, a.createdAt ?? this.now());
     return Number(r.changes) > 0 ? 'created' : 'exists';
   }
   getAsset(id: string): { id: string; mime: string; width: number; height: number; bytes: number; createdAt: number; data: Uint8Array } | null {

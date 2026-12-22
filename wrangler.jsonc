@@ -1,0 +1,60 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "weduboard",
+  "main": "cloudflare/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": [
+    "nodejs_compat",
+    "durable_object_io_tasks_prevent_eviction"
+  ],
+
+  // Workers Paid ($5/月) 可将单请求 CPU 上限提升至 5 分钟（默认 30s），保障复杂 AI 出题与编排。
+  // 注意：Free 套餐仅支持 10ms CPU，部署到 Free 套餐时请注释掉 limits 字段。
+  // "limits": {
+  //   "cpu_ms": 300000
+  // },
+
+  // 前端构建产物由 Cloudflare Workers Static Assets 直接在边缘节点托管（GitHub 直连时构建命令设为 npm run build:cf）。
+  "assets": {
+    "directory": "./web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+
+  // 每个工作区由一个 SQLite-backed Durable Object 托管（同步 SQLite + 内存态任务/限流 + 不限时 SSE 流式响应）。
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "WEDUBOARD_DO",
+        "class_name": "WeduBoardDO"
+      }
+    ]
+  },
+
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["WeduBoardDO"]
+    }
+  ],
+
+  // 可选：绑定 Cloudflare R2 存储桶用于保存图片二进制（突破 DO SQLite 单行 8 MB 限制）。
+  // 先执行 `npx wrangler r2 bucket create weduboard-assets` 或在控制台创建同名桶，再取消以下注释即可自动生效。
+  // "r2_buckets": [
+  //   {
+  //     "binding": "ASSETS_BUCKET",
+  //     "bucket_name": "weduboard-assets"
+  //   }
+  // ],
+
+  // 非敏感运行参数（敏感密钥如 WEDUBOARD_ACCESS_CODES / WEDUBOARD_MASTER_KEY / WEDUBOARD_AI_API_KEY
+  // 请务必在 Cloudflare Dashboard → Settings → Variables and Secrets 中以 Secret 形式配置，切勿提交到仓库）。
+  "vars": {
+    "WEDUBOARD_CLOUD_MODE": "true",
+    "WEDUBOARD_TENANT_MODE": "single",
+    "WEDUBOARD_ALLOW_REMOTE_SETTINGS": "true",
+    "WEDUBOARD_ALLOW_REMOTE_BACKUP": "true",
+    "WEDUBOARD_BACKUP_MAX_BYTES": "20000000"
+  }
+}

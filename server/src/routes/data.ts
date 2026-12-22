@@ -2,10 +2,11 @@
 // 配置了体验码（WEDUBOARD_ACCESS_CODES）时，数据接口同样要求 X-Access-Code；未配置（本机开发）时不校验。
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { backupLimit, exportData, importData } from '../storage/backup.js';
+import { backupLimit, exportDataAsync, importDataAsync } from '../storage/backup.js';
+import type { AssetBlobStore } from '../storage/dbInterface.js';
 import { config } from '../config.js';
 import { ApiError } from '../errors.js';
-import { identify } from '../auth.js';
+import { authRequired, identify } from '../auth.js';
 import { ASSET_ID_RE, ID_RE, Repo, RepoError } from '../storage/repo.js';
 import { KG_RELATIONS } from '../shared/knowledgeGraph.js';
 import { isKnowledgeGraphWeaving } from '../knowledgeGraph.js';
@@ -132,7 +133,17 @@ const ImportBody = z.object({
   snapshots: z.array(z.object({ hash: z.string(), data: z.string() })).max(20_000).optional(),
 });
 
-export function registerData(app: FastifyInstance, repo: Repo) {
+export interface DataRouteOptions {
+  assetBlobStore?: AssetBlobStore;
+  allowRemoteBackup?: boolean;
+  backupMaxBytes?: number;
+}
+
+export function registerData(app: FastifyInstance, repo: Repo, opts: DataRouteOptions = {}) {
+  const assetBlobStore = opts.assetBlobStore;
+  const allowRemoteBackup = Boolean(opts.allowRemoteBackup ?? config.allowRemoteBackup);
+  const effectiveBackupLimit = Math.min(backupLimit, opts.backupMaxBytes ?? config.backupMaxBytes);
+
   void app.register(
     async (f) => {
       // 图片资源以二进制上传
@@ -142,16 +153,20 @@ export function registerData(app: FastifyInstance, repo: Repo) {
       f.addHook('preHandler', async (req) => guard(req));
 
       const localBackup = async (req: FastifyRequest) => {
+        if (allowRemoteBackup || authRequired()) return;
         if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.ip)) {
           throw new ApiError('FORBIDDEN', '请在运行应用的电脑上操作备份。', 403);
         }
       };
       f.get('/backup', { onRequest: localBackup }, async (_, reply) =>
-        reply.type('application/json').header('Content-Disposition', 'attachment; filename="weduboard.backup.json"').send(wrap(() => exportData(repo))),
+        reply
+          .type('application/json')
+          .header('Content-Disposition', 'attachment; filename="weduboard.backup.json"')
+          .send(await exportDataAsync(repo, assetBlobStore, effectiveBackupLimit)),
       );
-      f.post('/backup', { onRequest: localBackup, bodyLimit: backupLimit }, async (req) => {
+      f.post('/backup', { onRequest: localBackup, bodyLimit: effectiveBackupLimit }, async (req) => {
         if (req.headers['x-confirm'] !== 'merge-backup') throw new ApiError('BAD_REQUEST', '请先确认导入。', 400);
-        return wrap(() => importData(repo, req.body));
+        return await importDataAsync(repo, req.body, assetBlobStore);
       });
 
       f.get('/status', async () => ({ ...repo.stats(), file: config.dbPath === ':memory:' ? ':memory:' : config.dbPath, imports: repo.listImports().slice(0, 20) }));
@@ -360,7 +375,7 @@ export function registerData(app: FastifyInstance, repo: Repo) {
         return { ok: true };
       });
 
-      // ---- 图片资源（BLOB）----
+      // ---- 图片资源（BLOB / 可选 R2 对象存储）----
       f.get('/assets', async () => ({ ids: repo.listAssetIds() }));
       f.post('/assets/exists', async (req) => ({ ids: [...repo.hasAssets(parseBody(ExistsBody, req.body).ids)] }));
       f.get('/assets/:id', async (req, reply) => {
@@ -368,30 +383,62 @@ export function registerData(app: FastifyInstance, repo: Repo) {
         if (!ASSET_ID_RE.test(id)) throw new ApiError('BAD_REQUEST', '资源 id 无效。', 400);
         const a = repo.getAsset(id);
         if (!a) throw new ApiError('NOT_FOUND', '找不到该图片。', 404);
+        let bin: Uint8Array | null = a.data.byteLength > 0 ? a.data : null;
+        if (!bin && assetBlobStore) {
+          bin = await assetBlobStore.get(id);
+        }
+        if (!bin) throw new ApiError('NOT_FOUND', '找不到该图片内容。', 404);
         reply.header('Content-Type', a.mime);
         reply.header('X-Asset-Width', String(a.width));
         reply.header('X-Asset-Height', String(a.height));
         reply.header('X-Asset-Created', String(a.createdAt));
         // 资源内容按 id 不可变：允许浏览器私有缓存
         reply.header('Cache-Control', 'private, max-age=31536000, immutable');
-        return reply.send(Buffer.from(a.data.buffer, a.data.byteOffset, a.data.byteLength));
+        return reply.send(Buffer.from(bin.buffer, bin.byteOffset, bin.byteLength));
       });
       f.put('/assets/:id', async (req) => {
         const id = String((req.params as { id: string }).id);
         const q = req.query as { w?: string; h?: string; createdAt?: string };
         const body = req.body;
-        if (!Buffer.isBuffer(body) || !body.length) throw new ApiError('BAD_REQUEST', '图片内容为空。', 400);
+        if (!(body instanceof Uint8Array) || !body.byteLength) throw new ApiError('BAD_REQUEST', '图片内容为空。', 400);
         const mime = String(req.headers['content-type'] ?? '').split(';')[0].trim();
-        const r = wrap(() => repo.putAsset({ id, mime, width: Number(q.w) || 0, height: Number(q.h) || 0, data: new Uint8Array(body), createdAt: Number(q.createdAt) || undefined }));
+        const bytes = new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+        if (assetBlobStore) {
+          if (!ASSET_ID_RE.test(id)) throw new ApiError('BAD_REQUEST', '资源 id 无效。', 400);
+          if (!/^image\/(png|jpeg|webp|gif)$/.test(mime)) throw new ApiError('BAD_REQUEST', '只接受位图资源。', 400);
+          if (repo.hasAssets([id]).has(id)) return { result: 'exists' as const };
+          await assetBlobStore.put(id, bytes, mime);
+          const r = wrap(() =>
+            repo.putAsset({
+              id,
+              mime,
+              width: Number(q.w) || 0,
+              height: Number(q.h) || 0,
+              data: new Uint8Array(0),
+              bytes: bytes.byteLength,
+              createdAt: Number(q.createdAt) || undefined,
+            }),
+          );
+          return { result: r };
+        }
+        const r = wrap(() => repo.putAsset({ id, mime, width: Number(q.w) || 0, height: Number(q.h) || 0, data: bytes, createdAt: Number(q.createdAt) || undefined }));
         return { result: r };
       });
-      f.delete('/assets/:id', async (req) => ({ deleted: wrap(() => repo.deleteAsset(String((req.params as { id: string }).id))) }));
+      f.delete('/assets/:id', async (req) => {
+        const id = String((req.params as { id: string }).id);
+        const deleted = wrap(() => repo.deleteAsset(id));
+        if (deleted && assetBlobStore) {
+          await assetBlobStore.delete(id);
+        }
+        return { deleted };
+      });
 
       // ---- 导入 / 清空 ----
       f.post('/import', { bodyLimit: 500_000_000 }, async (req) => wrap(() => repo.importBundle(parseBody(ImportBody, req.body))));
       f.delete('/all', async (req) => {
         if ((req.headers['x-confirm'] ?? '') !== 'clear-all') throw new ApiError('BAD_REQUEST', '缺少确认。', 400);
         wrap(() => repo.clearAll());
+        if (assetBlobStore) await assetBlobStore.deleteAll();
         return { ok: true };
       });
     },

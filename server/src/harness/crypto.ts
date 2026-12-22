@@ -8,7 +8,17 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { dirname, join } from 'node:path';
 
 let ephemeralKey: Buffer | null = null;
+let runtimeMasterKey: Buffer | null = null;
 const cachedKeys = new Map<string, Buffer>();
+
+/** 在无本地磁盘的云端环境（如 Cloudflare Durable Object）注入持久主密钥。 */
+export function setRuntimeMasterKey(raw: string | Buffer | null) {
+  if (!raw) {
+    runtimeMasterKey = null;
+    return;
+  }
+  runtimeMasterKey = typeof raw === 'string' ? derive32Bytes(raw) : raw;
+}
 
 function derive32Bytes(raw: string): Buffer {
   const trimmed = raw.trim();
@@ -21,8 +31,9 @@ function derive32Bytes(raw: string): Buffer {
 export function resolveMasterKey(dbPath?: string): Buffer {
   const envKey = process.env.WEDUBOARD_MASTER_KEY?.trim();
   if (envKey) return derive32Bytes(envKey);
+  if (runtimeMasterKey) return runtimeMasterKey;
 
-  if (!dbPath || dbPath === ':memory:') {
+  if (!dbPath || dbPath === ':memory:' || dbPath === ':durable-object:') {
     if (!ephemeralKey) ephemeralKey = randomBytes(32);
     return ephemeralKey;
   }

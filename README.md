@@ -143,6 +143,7 @@ weduboard/
 - [docs/MODEL-CALLS.md](./docs/MODEL-CALLS.md) — 模型流式调用、重试与超时策略
 - [docs/IMAGES-AND-LINKS.md](./docs/IMAGES-AND-LINKS.md) — 插图处理与连线跟手
 - [docs/FIGURES-EXTRA-TREE.md](./docs/FIGURES-EXTRA-TREE.md) — 题图、额外要求与题目扩展树
+- [docs/DEPLOY-CLOUDFLARE.md](./docs/DEPLOY-CLOUDFLARE.md) — Cloudflare Workers（GitHub 直连）全栈无服务器部署指南
 
 ---
 

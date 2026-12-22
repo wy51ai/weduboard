@@ -17,6 +17,7 @@ import {
 } from '../bankImport/scan.js';
 import type { BankImportItemStatus, Repo } from '../storage/repo.js';
 import { ensureModelConfigured, parseBody } from './common.js';
+import { attachFastifySse, type SseSetup } from './sse.js';
 
 const uid = (prefix: string) => `${prefix}${Date.now().toString(36)}_${randomBytes(4).toString('hex')}`;
 
@@ -97,9 +98,11 @@ export function registerBankFolderImport(
     visionCapabilityFn?: () => VisionCapability;
     localAnalyzer?: LocalPageAnalyzer;
     hasDesktopToken?: boolean;
+    cloudMode?: boolean;
   },
 ): BankFolderImportManager {
   const hasDesktopToken = Boolean(opts?.hasDesktopToken);
+  const cloudMode = Boolean(opts?.cloudMode);
   const visionCap = opts?.visionCapabilityFn ?? (() => describeVisionCapability());
   const manager = new BankFolderImportManager(repo, {
     extractor: opts?.extractor,
@@ -119,6 +122,13 @@ export function registerBankFolderImport(
     const body = parseBody(scanReqSchema, req.body);
 
     if (body.mode === 'local_dir') {
+      if (cloudMode) {
+        throw new ApiError(
+          'FORBIDDEN',
+          '云端部署不支持扫描服务器本地目录，请使用「选择文件夹上传」模式。',
+          403,
+        );
+      }
       if (!hasDesktopToken && !isLoopback(req.ip)) {
         throw new ApiError(
           'FORBIDDEN',
@@ -402,26 +412,26 @@ export function registerBankFolderImport(
   });
 
   app.get<{ Params: { jobId: string } }>('/api/bank/import-jobs/:jobId/events', async (req, reply) => {
-    identify(req);
-    const job = repo.getBankImportJob(req.params.jobId);
-    if (!job) throw new ApiError('NOT_FOUND', '找不到该导入任务。', 404);
+    const setup = prepareBankImportEventsSse(req, req.params.jobId, repo, manager);
+    attachFastifySse(reply, setup);
+  });
 
-    reply.hijack();
-    const res = reply.raw;
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-      'X-Accel-Buffering': 'no',
-      'X-Content-Type-Options': 'nosniff',
-    });
+  return manager;
+}
 
+export function prepareBankImportEventsSse(
+  req: { headers: Record<string, string | string[] | undefined> },
+  jobId: string,
+  repo: Repo,
+  manager: BankFolderImportManager,
+): SseSetup {
+  identify(req);
+  const job = repo.getBankImportJob(jobId);
+  if (!job) throw new ApiError('NOT_FOUND', '找不到该导入任务。', 404);
+
+  return (writer) => {
     const writeEv = (event: string, data: unknown) => {
-      try {
-        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-      } catch {
-        /* ignore closed socket */
-      }
+      writer.writeRaw(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     };
 
     writeEv('snapshot', {
@@ -432,18 +442,12 @@ export function registerBankFolderImport(
 
     const unsub = manager.subscribe(job.id, writeEv);
     const ping = setInterval(() => {
-      try {
-        res.write(': ping\n\n');
-      } catch {
-        /* ignore */
-      }
+      writer.writeRaw(': ping\n\n');
     }, 20_000);
 
-    res.on('close', () => {
+    writer.onClose(() => {
       clearInterval(ping);
       unsub();
     });
-  });
-
-  return manager;
+  };
 }
