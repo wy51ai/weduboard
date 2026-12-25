@@ -1,0 +1,19 @@
+{
+  "name": "weduboard-ipad",
+  "private": true,
+  "version": "0.2.8",
+  "license": "SEE LICENSE IN ../LICENSE",
+  "description": "WeduBoard iPad 壳（Capacitor 应用根目录）。构建与安装见 README.md。",
+  "scripts": {
+    "prepare:ios": "node scripts/prepare.mjs"
+  },
+  "dependencies": {
+    "@capacitor/core": "9.2.0",
+    "@capacitor/ios": "9.2.0",
+    "@capawesome/capacitor-nodejs": "0.4.0",
+    "weduboard-pad": "file:plugins/WeduBoardPad"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "9.2.0"
+  }
+}

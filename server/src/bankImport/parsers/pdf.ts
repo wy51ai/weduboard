@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { inflateSync } from 'node:zlib';
+import { isMacDesktop } from '../../platform.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -176,7 +177,7 @@ export function extractPdfTextPureJs(buf: Uint8Array): PdfPageInfo[] {
 
 /** 探测 PDF 页数并逐页提取文本，判断哪些页为扫描页需走视觉识别。 */
 export async function inspectPdfFile(absPath: string, forceVision = false): Promise<PdfInspectResult> {
-  if (process.platform === 'darwin') {
+  if (isMacDesktop()) {
     try {
       const { stdout } = await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', JXA_INSPECT_SCRIPT, absPath], {
         timeout: 60_000,
@@ -238,7 +239,7 @@ export async function renderPdfPageToBuffer(
   const dir = mkdtempSync(join(tmpdir(), 'wb-pdf-'));
   const outJpg = join(dir, `page_${pageIndex}.jpg`);
   try {
-    if (process.platform === 'darwin') {
+    if (isMacDesktop()) {
       const { stdout } = await execFileAsync(
         '/usr/bin/osascript',
         ['-l', 'JavaScript', '-e', JXA_RENDER_PAGE_SCRIPT, absPath, String(pageIndex), String(maxSide), outJpg],
@@ -256,10 +257,14 @@ export async function renderPdfPageToBuffer(
       };
     }
 
-    // 非 macOS：尝试 pdftoppm
+    // 非 macOS：尝试 pdftoppm（缺失或失败都给出明确提示，不把底层 ENOENT 抛给调用方——iPad 沙盒里没有外部程序）
     const prefix = join(dir, 'p');
     const page1 = String(pageIndex + 1);
-    await execFileAsync('pdftoppm', ['-jpeg', '-r', '150', '-f', page1, '-l', page1, '-singlefile', absPath, prefix], { timeout: 45_000 });
+    try {
+      await execFileAsync('pdftoppm', ['-jpeg', '-r', '150', '-f', page1, '-l', page1, '-singlefile', absPath, prefix], { timeout: 45_000 });
+    } catch {
+      throw new Error('当前环境缺少 pdftoppm，无法渲染扫描型 PDF 页面（可改用文字型 PDF 或将页面截图导入）。');
+    }
     const rendered = `${prefix}.jpg`;
     if (!existsSync(rendered)) throw new Error('当前环境缺少 pdftoppm，无法渲染扫描型 PDF 页面（可改用文字型 PDF 或将页面截图导入）。');
     const data = readFileSync(rendered);

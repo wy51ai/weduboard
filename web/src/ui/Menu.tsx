@@ -10,6 +10,7 @@ import { resetPapers } from '../exam/paperStore';
 import { collectGarbage, readAssetBlob } from '../images/assets';
 import { tidyAll } from '../cards/arrange';
 import { exportBackup, importBackupAssets } from '../images/backup';
+import { downloadBlob } from '../export/download';
 import { cardsAssetIds } from '../figures/model';
 import { ui, useUi } from './uiStore';
 import { Switch } from './controls';
@@ -90,11 +91,7 @@ export function Menu({ onClose, penOnly, onPenOnly, showLinks, onShowLinks, expo
       return;
     }
     const blob = new Blob([json], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `${store.board.title || '板书'}.weduboard.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    await downloadBlob(blob, `${store.board.title || '板书'}.weduboard.json`);
   };
 
   const restoreHistory = async () => {

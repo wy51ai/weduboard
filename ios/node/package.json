@@ -1,0 +1,14 @@
+{
+  "name": "weduboard-embedded",
+  "private": true,
+  "version": "0.2.8",
+  "license": "SEE LICENSE IN ../../LICENSE",
+  "description": "iPad 内嵌后端工程：server/dist 与生产依赖由 ios/scripts/prepare.mjs 组装到 ios/www/nodejs/（version 由 prepare 从根 package.json 同步）。",
+  "type": "module",
+  "main": "entry.cjs",
+  "dependencies": {
+    "@fastify/static": "^10.1.11",
+    "fastify": "^5.12.8",
+    "zod": "^4.6.7"
+  }
+}

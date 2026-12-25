@@ -29,6 +29,8 @@ export async function buildApp(
     serveWeb?: boolean;
     webDist?: string;
     desktopToken?: string;
+    /** 仅 iPad 内嵌模式传入（如 'capacitor://localhost'）：允许该来源跨域访问 /api，其余来源不加跨域头 */
+    corsOrigin?: string;
     appVersion?: string;
     kgAutoWeaveDebounceMs?: number;
     onRegisterRoutes?: (app: FastifyInstance, repo: Repo) => void;
@@ -80,6 +82,39 @@ export async function buildApp(
     return reply.status(500).send(new ApiError('INTERNAL', '服务内部错误。', 500).toBody());
   });
 
+
+  // 仅内嵌模式启用：只允许应用自身页面跨域访问 /api。必须注册在令牌校验之前，
+  // 让预检（OPTIONS）无需令牌即可应答；跨域头只对匹配的 Origin 返回，其余来源维持现状。
+  const corsOrigin = opts.corsOrigin?.trim();
+  if (corsOrigin) {
+    app.addHook('onRequest', async (req, reply) => {
+      if (!req.url.startsWith('/api/')) return;
+      const origin = req.headers.origin;
+      if (req.method === 'OPTIONS') {
+        if (origin === corsOrigin) {
+          reply
+            .header('Access-Control-Allow-Origin', corsOrigin)
+            .header('Vary', 'Origin')
+            .header('Access-Control-Allow-Headers', 'Content-Type, X-Access-Code, X-Confirm, X-Desktop-Token')
+            .header('Access-Control-Allow-Methods', 'GET, PUT, POST, PATCH, DELETE, OPTIONS')
+            .header('Access-Control-Max-Age', '600')
+            .code(204)
+            .send();
+        }
+        return;
+      }
+      if (origin === corsOrigin) {
+        // 必须写到原始响应（reply.raw.setHeader）而不是 reply.header()：
+        // reply.hijack() 的 SSE 响应（/api/generate、题库导入事件）会绕过 Fastify 的
+        // 头序列化，预设的 reply.header 不会应用——真机上 WKWebView 会因缺少
+        // Access-Control-Allow-Origin 拒绝读取流式响应。
+        reply.raw.setHeader('Access-Control-Allow-Origin', corsOrigin);
+        reply.raw.setHeader('Vary', 'Origin');
+        // 页面从这三个响应头读取图片资源元数据（persistence/storage.ts）
+        reply.raw.setHeader('Access-Control-Expose-Headers', 'X-Asset-Width, X-Asset-Height, X-Asset-Created');
+      }
+    });
+  }
 
   const desktopToken = opts.desktopToken ?? config.desktopToken;
   if (desktopToken) {

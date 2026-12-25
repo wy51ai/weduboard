@@ -37,7 +37,9 @@
     "check:kg": "tsx scripts/check-knowledge-graph.mts",
     "check:creation": "tsx scripts/check-creation.mts",
     "check:embed": "tsx scripts/check-embed.mts",
-    "check:edulab": "node scripts/check-edulab.mjs"
+    "check:edulab": "node scripts/check-edulab.mjs",
+    "check:embedded": "tsx scripts/check-embedded.mts",
+    "check:shell": "tsx scripts/check-shell.mts"
   },
   "engines": {
     "node": ">=22.13"

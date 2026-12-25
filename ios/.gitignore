@@ -1,0 +1,24 @@
+App/build
+App/Pods
+App/output
+App/App/public
+DerivedData
+xcuserdata
+
+# Cordova plugins for Capacitor
+capacitor-cordova-ios-plugins
+
+# Generated Config files
+App/App/capacitor.config.json
+App/App/config.xml
+
+# iPad 壳工程的依赖与构建中间产物（prepare.mjs 生成，不入库）
+node_modules/
+www/
+build/
+*.xcuserstate
+
+# SwiftPM 本地包缓存（plugins/WeduBoardPad）与 cap sync 生成的机器本地符号链接
+plugins/**/.build/
+plugins/**/.swiftpm/
+App/CapApp-SPM/symlinks/

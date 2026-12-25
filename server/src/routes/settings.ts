@@ -10,6 +10,7 @@ import { ApiError } from '../errors.js';
 import { maskApiKey } from '../harness/crypto.js';
 import {
   PROVIDER_PRESETS,
+  describeNetworkError,
   describeVisionCapability,
   effectiveSelfCheck,
   isLikelyImageOnlyModel,
@@ -226,7 +227,7 @@ export function registerSettings(app: FastifyInstance, store: HarnessStore, opts
     try {
       return await scanProviderModels({ baseUrl: body.baseUrl, apiKey, allowEmptyKey });
     } catch (e) {
-      throw new ApiError('MODEL_UPSTREAM_ERROR', e instanceof Error ? e.message : String(e), 502);
+      throw new ApiError('MODEL_UPSTREAM_ERROR', describeNetworkError(e), 502);
     }
   });
 

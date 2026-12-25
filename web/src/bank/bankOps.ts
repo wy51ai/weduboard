@@ -14,6 +14,7 @@ import { cardsAssetIds, landQuestion } from '../figures/model';
 import { decodeBlob, persistAssetIds } from '../images/assets';
 import { describeUnsupported, ImageImportError, MAX_FILE_BYTES, sniffKind } from '../images/imageFormat';
 import { autoIngestKnowledge } from '../knowledge/knowledgeStore';
+import { downloadBlob } from '../export/download';
 import { uid } from '../lib/id';
 import { QUESTION_TYPES, subjectOf, type SubjectId } from '../subjects/subjects';
 import { bumpBankUsage, pickBank, putBankQuestion } from './api';
@@ -440,12 +441,7 @@ export function parseBankImportText(
 export function exportBankJson(items: BankQuestion[]) {
   const bundle: BankExportBundle = { schema: 1, exportedAt: Date.now(), items };
   const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `weduboard-bank-${new Date().toISOString().slice(0, 10)}.json`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  void downloadBlob(blob, `weduboard-bank-${new Date().toISOString().slice(0, 10)}.json`);
 }
 
 /** 校验、缩放并转成白底 JPEG dataUrl（长边 ≤ 1600px，自动去 EXIF），供 AI 识别题目使用。 */

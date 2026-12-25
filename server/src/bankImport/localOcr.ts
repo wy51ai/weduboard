@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { cropImageRegions, sniffImageMime, type NormalizedRect } from './imageUtils.js';
+import { isMacDesktop } from '../platform.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -45,7 +46,7 @@ export interface LocalPageAnalysis {
 }
 
 export function isLocalOcrSupported(): boolean {
-  return process.platform === 'darwin';
+  return isMacDesktop();
 }
 
 /** 解码未压缩 24/32 位 BMP 为单通道灰度像素数组（0=黑, 255=白，行顺序从上到下）。 */
@@ -617,7 +618,7 @@ function run(argv) {
  * Apple Vision 中英文 OCR + 分栏排序 + 非文字配图连通域检测 + 原图高清裁切。
  */
 export async function analyzePageImageLocally(imageBuf: Uint8Array, fallbackName = ''): Promise<LocalPageAnalysis> {
-  if (process.platform !== 'darwin') {
+  if (!isMacDesktop()) {
     throw new Error('当前系统不支持本机免费 OCR，请在「模型设置 → 板书/截屏识别（Vision）」配置多模态识图模型。');
   }
   const mime = sniffImageMime(imageBuf, fallbackName);

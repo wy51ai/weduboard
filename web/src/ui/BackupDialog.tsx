@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { flushPaper } from '../exam/paperStore';
+import { downloadBlob } from '../export/download';
 import { getDesktopBridge } from '../harness/desktopBridge';
+import { getShellBridge } from '../harness/shellBridge';
 import { request } from '../persistence/api';
 import { flushAutosave, persistAllowed } from '../persistence/autosave';
 import { flush, syncStatus } from '../persistence/storage';
@@ -59,12 +61,12 @@ export function BackupDialog({ onClose, saveFailed }: { onClose: () => void; sav
       setMessage(`备份已保存到 ${result.path}`);
     } else {
       const res = await request('/backup', { timeoutMs: 120000 });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(await res.blob());
-      a.download = `WeduBoard-${new Date().toISOString().replace(/:/g, '-')}.backup.json`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-      setMessage('已发起下载。请在下载目录中确认备份文件，再复制到新电脑。');
+      await downloadBlob(await res.blob(), `WeduBoard-${new Date().toISOString().replace(/:/g, '-')}.backup.json`);
+      setMessage(
+        getShellBridge()
+          ? '请在分享面板中选择存储位置（如「文件」），或 AirDrop 到电脑。'
+          : '已发起下载。请在下载目录中确认备份文件，再复制到新电脑。',
+      );
     }
   }
 

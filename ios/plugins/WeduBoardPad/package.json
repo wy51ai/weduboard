@@ -1,0 +1,12 @@
+{
+  "name": "weduboard-pad",
+  "private": true,
+  "version": "0.2.8",
+  "license": "SEE LICENSE IN ../../../LICENSE",
+  "description": "WeduBoard iPad 本地 Capacitor 插件：系统分享面板 + 回到前台通知。以 file: 方式被 ios/package.json 依赖，cap sync 会把它加入 App 工程。",
+  "capacitor": {
+    "ios": {
+      "src": "ios"
+    }
+  }
+}

@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { promisify } from 'node:util';
+import { isMacDesktop } from '../platform.js';
 import type { Repo } from '../storage/repo.js';
 
 const execFileAsync = promisify(execFile);
@@ -282,7 +283,7 @@ export function extractEmbeddedRasterFromMetafile(buf: Uint8Array): { buf: Uint8
 }
 
 function convertViaSipsToPngSync(buf: Uint8Array, ext: string): Uint8Array | null {
-  if (process.platform !== 'darwin') return null;
+  if (!isMacDesktop()) return null;
   const dir = mkdtempSync(join(tmpdir(), 'wb-sips-'));
   try {
     const src = join(dir, `in${ext}`);
@@ -304,7 +305,7 @@ function convertViaSipsToPngSync(buf: Uint8Array, ext: string): Uint8Array | nul
 
 function findSofficeBinary(): string | null {
   const candidates =
-    process.platform === 'darwin'
+    isMacDesktop()
       ? ['/Applications/LibreOffice.app/Contents/MacOS/soffice', '/opt/homebrew/bin/soffice', '/usr/local/bin/soffice']
       : ['soffice', 'libreoffice'];
   for (const c of candidates) {
@@ -489,7 +490,7 @@ export async function cropImageRegions(
   fallbackName = '',
 ): Promise<(CroppedRegionResult | null)[]> {
   if (!rects.length) return [];
-  if (process.platform !== 'darwin') return rects.map(() => null);
+  if (!isMacDesktop()) return rects.map(() => null);
   const mime = sniffImageMime(buf, fallbackName);
   if (!mime) return rects.map(() => null);
 
@@ -536,7 +537,7 @@ export async function prepareImageForVision(
   let size = readImageSize(curBuf);
 
   const needsShrink = curBuf.byteLength > maxBytes || size.width > maxSide || size.height > maxSide || curMime === 'image/gif';
-  if (needsShrink && process.platform === 'darwin') {
+  if (needsShrink && isMacDesktop()) {
     const dir = mkdtempSync(join(tmpdir(), 'wb-img-'));
     try {
       const ext = curMime === 'image/png' ? '.png' : curMime === 'image/webp' ? '.webp' : '.jpg';

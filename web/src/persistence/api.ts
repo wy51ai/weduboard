@@ -59,7 +59,9 @@ export async function request(path: string, r: Req = {}): Promise<Response> {
   try {
     res = await transport(BASE + path, { method: r.method ?? 'GET', headers, body, signal: ac?.signal });
   } catch (e) {
-    throw new OfflineError(e instanceof Error && e.name === 'AbortError' ? '服务器响应超时' : '服务器暂时连不上');
+    // iPad 壳的请求短路（ios/shell/shell.js）会带上 offlineNote，透传成更具体的离线提示
+    const note = (e as { offlineNote?: string } | null)?.offlineNote;
+    throw new OfflineError(note ?? (e instanceof Error && e.name === 'AbortError' ? '服务器响应超时' : '服务器暂时连不上'));
   } finally {
     if (timer) clearTimeout(timer);
   }

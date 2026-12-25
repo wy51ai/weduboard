@@ -8,6 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
+import { isMacDesktop } from '../../platform.js';
 import type { Repo } from '../../storage/repo.js';
 import { saveImportedFigureAsset, type ImportedFigureRef } from '../imageUtils.js';
 import { splitTextIntoChunks, type ParsedTextDocument } from './text.js';
@@ -24,7 +25,7 @@ export function convertLegacyDocToDocxBuffer(buf: Uint8Array): Uint8Array {
   const dst = join(dir, 'in.docx');
   try {
     writeFileSync(src, buf);
-    if (process.platform === 'darwin') {
+    if (isMacDesktop()) {
       execFileSync('/usr/bin/textutil', ['-convert', 'docx', src, '-output', dst], {
         timeout: 30_000,
         stdio: 'ignore',
@@ -35,7 +36,7 @@ export function convertLegacyDocToDocxBuffer(buf: Uint8Array): Uint8Array {
       }
     }
     const loCandidates =
-      process.platform === 'darwin'
+      isMacDesktop()
         ? ['/Applications/LibreOffice.app/Contents/MacOS/soffice', '/opt/homebrew/bin/soffice', '/usr/local/bin/soffice']
         : ['soffice', 'libreoffice'];
     for (const bin of loCandidates) {

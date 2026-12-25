@@ -10,6 +10,10 @@ export interface StartServerOptions {
   dbPath?: string;
   webDist?: string;
   desktopToken?: string;
+  /** 传 false 时不托管前端（iPad 内嵌模式：页面由应用打包资源提供） */
+  serveWeb?: boolean;
+  /** 仅 iPad 内嵌模式传入：允许应用自身页面的来源跨域访问 /api */
+  corsOrigin?: string;
   appVersion?: string;
   logger?: boolean;
   onRegisterRoutes?: (app: FastifyInstance, repo: Repo) => void;
@@ -39,6 +43,8 @@ export async function startServer(opts: StartServerOptions = {}) {
       logger: opts.logger,
       webDist: opts.webDist,
       desktopToken: opts.desktopToken,
+      corsOrigin: opts.corsOrigin,
+      serveWeb: opts.serveWeb,
       appVersion: opts.appVersion,
       onRegisterRoutes: opts.onRegisterRoutes,
     });

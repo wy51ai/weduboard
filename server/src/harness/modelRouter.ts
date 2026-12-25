@@ -4,6 +4,7 @@
 // - 支持本地 Ollama（127.0.0.1:11434）与通用 OpenAI 兼容 /models 接口的模型列表探测及连通性测试。
 import { randomUUID } from 'node:crypto';
 import { config, missingModelEnv, type ResponseFormatMode } from '../config.js';
+import { isMacDesktop } from '../platform.js';
 import type { HarnessStore, ModelRole, SlotBinding } from './store.js';
 
 export function openCodeHeaders(baseUrl: string, sessionId?: string): Record<string, string> {
@@ -355,7 +356,7 @@ export interface VisionCapability {
 
 /** 检测当前 Vision 槽位是否支持直接识图，以及本机是否具备免费 OCR + 自动裁图兜底能力。 */
 export function describeVisionCapability(store: HarnessStore | null = activeHarnessStore): VisionCapability {
-  const localOcrAvailable = process.platform === 'darwin';
+  const localOcrAvailable = isMacDesktop();
   const ep = resolveModelEndpoint('vision', store);
   if (!ep) {
     return {
@@ -446,6 +447,26 @@ export function isLikelyImageOnlyModel(model: string): boolean {
   return IMAGE_ONLY_MODEL_RE.test((model || '').trim());
 }
 
+/**
+ * 把 undici「fetch failed」背后真正的网络原因挖出来（err.cause 链可能有多层），
+ * 附带系统错误码（EAI_AGAIN = DNS、ECONNRESET = 被重置、ETIMEDOUT = 超时、
+ * ENETUNREACH/EHOSTUNREACH = 无路由/不可达），真机上排查联网问题时必须看到这些。
+ */
+export function describeNetworkError(e: unknown): string {
+  const parts: string[] = [];
+  let cur: unknown = e;
+  for (let depth = 0; depth < 4; depth++) {
+    if (!(cur instanceof Error)) {
+      if (typeof cur === 'string' && cur) parts.push(cur);
+      break;
+    }
+    const code = (cur as Error & { code?: string }).code;
+    parts.push(code ? `${cur.message}（${code}）` : cur.message);
+    cur = (cur as Error & { cause?: unknown }).cause;
+  }
+  return parts.join(' ← ') || String(e);
+}
+
 /** 轻量级连通性探测：发送最小化请求测量延迟与可用性 */
 export async function probeModelEndpoint(opts: {
   onUsage?: (usage?: TokenUsage) => void;
@@ -527,7 +548,7 @@ export async function probeModelEndpoint(opts: {
     return {
       ok: false,
       latencyMs: Date.now() - start,
-      error: e instanceof Error ? e.message : String(e),
+      error: describeNetworkError(e),
     };
   }
 }
